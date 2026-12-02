@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JALATIRTHA | Case Reporting</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell">
+      <div class="brand"><span lang="bn">জলতীর্থ</span><span class="divider" aria-hidden="true">|</span> JALATIRTHA</div>
+      <p>Case Officer : Parashyrama</p>
+    </div>
+  </header>
+  <main class="shell">
+    <div id="workspace">
+      <div class="workspace-head">
+        <div><h1>Case report editor</h1><p>Prepare a case report for independent presidential review.</p></div>
+        <div class="actions">
+          <button type="button" id="example" class="primary">Load all examples</button>
+          <button type="button" id="import">Import draft</button>
+          <button type="button" id="save">Export draft</button>
+          <button type="button" id="reset" class="quiet">Reset</button>
+          <a class="preview-link" href="#preview-title">Go to report preview</a>
+          <input type="file" id="file" accept=".json,application/json" hidden>
+        </div>
+      </div>
+      <p class="notice">Use only necessary personal information. Review sensitive content before sharing. Export a draft to keep your work.</p>
+      <div id="message" role="status" tabindex="-1"></div>
+      <nav id="section-nav" aria-label="Report sections"></nav>
+      <div class="layout">
+        <form id="editor" aria-label="Case report fields"></form>
+        <aside class="preview" aria-labelledby="preview-title">
+          <div class="preview-head">
+            <div><h2 id="preview-title">Live report preview</h2><p>Pending presidential approval</p></div>
+            <div class="actions">
+              <button type="button" id="bangla-labels" aria-pressed="false">বাংলা শিরোনাম</button>
+              <button type="button" id="print" class="primary">Print / Save PDF</button>
+              <button type="button" id="email">Email report</button>
+              <button type="button" id="copy-report-text">Copy report text</button>
+              <button type="button" id="google-docs">Open in Google Docs</button>
+            </div>
+            <div class="letterhead-editor">
+              <label for="letterhead">Report letterhead name</label>
+              <input type="text" id="letterhead" dir="auto" placeholder="জলতীর্থ | JALATIRTHA">
+            </div>
+            <div id="docs-handoff" hidden>
+              <p id="docs-status" role="status"></p>
+              <textarea id="docs-copy" aria-label="Report text to copy" rows="5" readonly hidden></textarea>
+              <a id="docs-link" href="https://docs.new/" target="_blank" rel="noopener noreferrer">Open a blank Google Doc</a>
+            </div>
+          </div>
+          <p class="translation-note">Select a sentence in the preview or translate a whole field. The chosen text is sent to VNAI Pro, and the translation replaces that text in the draft.</p>
+          <section id="email-panel" aria-labelledby="email-title" hidden>
+            <h3 id="email-title">Email report</h3>
+            <p>Copy the text into Proton Mail or attach the PDF manually.</p>
+            <label for="subject">Suggested subject</label>
+            <input id="subject" readonly>
+            <label for="body">Email body</label>
+            <textarea id="body" rows="10" readonly></textarea>
+            <p>To copy manually, select the text and use your browser’s copy command.</p>
+            <div class="actions">
+              <button type="button" id="copy-subject">Copy Subject</button>
+              <button type="button" id="copy-body">Copy Report</button>
+              <button type="button" id="download">Download TXT</button>
+            </div>
+            <p id="copy-message" role="status"></p>
+          </section>
+          <article id="report" aria-label="Printable case report"></article>
+        </aside>
+      </div>
+    </div>
+    <noscript><p class="notice">Enable JavaScript to use the offline case editor.</p></noscript>
+  </main>
+</body>
+</html>
