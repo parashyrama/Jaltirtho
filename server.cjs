@@ -33,6 +33,56 @@ function json(response, status, payload) {
   response.end(JSON.stringify(payload));
 }
 
+async function caseRequest(request, response, url) {
+  const action = url.pathname === '/api/cases' && request.method === 'GET' ? 'search'
+    : /^\/api\/cases\/[1-9]\d*$/.test(url.pathname) && request.method === 'GET' ? 'load'
+    : url.pathname === '/api/cases' && request.method === 'POST' ? 'save' : null;
+  if (!action) return json(response, 404, { error: 'Page not found.' });
+  if (request.headers['sec-fetch-site'] === 'cross-site' ||
+      (request.headers.origin && request.headers.origin !== origin)) {
+    return json(response, 403, { error: 'Open the editor at its local server address.' });
+  }
+  let payload = { query: (url.searchParams.get('q') || '').slice(0, 300), id: Number(url.pathname.split('/').pop()) };
+  if (action === 'save') {
+    if (request.headers.origin !== origin || request.headers['content-type'] !== 'application/json') {
+      return json(response, 403, { error: 'Open the editor at its local server address.' });
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > 2000000) return json(response, 413, { error: 'This case is too large to save.' });
+      chunks.push(chunk);
+    }
+    try {
+      payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (!payload || typeof payload !== 'object' ||
+          (payload.id != null && (!Number.isSafeInteger(payload.id) || payload.id < 1))) throw new Error();
+    } catch {
+      return json(response, 400, { error: 'Invalid case data.' });
+    }
+  }
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const worker = spawn('python', ['-X', 'utf8', path.join(__dirname, 'cases.py'), action], {
+        stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, timeout: 10000,
+      });
+      let output = '';
+      worker.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+      worker.on('error', reject);
+      worker.stdin.on('error', reject);
+      worker.on('close', (code) => {
+        if (code !== 0) return reject(new Error('SQLite worker failed'));
+        try { resolve(JSON.parse(output)); } catch (error) { reject(error); }
+      });
+      worker.stdin.end(JSON.stringify(payload), 'utf8');
+    });
+    return json(response, result.status, result.result);
+  } catch {
+    return json(response, 503, { error: 'Local case storage is unavailable. Check Python and database access.' });
+  }
+}
+
 async function translate(request, response) {
   if (request.headers.origin !== origin || request.headers['content-type'] !== 'application/json') {
     return json(response, 403, { error: 'Open the editor at its local server address.' });
@@ -54,7 +104,7 @@ async function translate(request, response) {
   if (typeof text !== 'string' || !text.trim() || text.length > 12000) {
     return json(response, 400, { error: 'Select a passage of up to 12,000 characters.' });
   }
-  const upstream = await fetch('https://vibi.top/v1/responses', {
+  const upstream = await fetch('https://api.vibi.top/v1/responses', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     redirect: 'error',
@@ -68,7 +118,9 @@ async function translate(request, response) {
   });
   if (!upstream.ok) {
     await upstream.body?.cancel();
-    return json(response, 502, { error: 'VNAI Pro rejected the request (HTTP ' + upstream.status + '). Check model access, key validity, or quota.' });
+    const advice = upstream.status === 410 ? 'The provider retired this API route. Check the current Vibi endpoint.'
+      : 'Check model access, key validity, or quota.';
+    return json(response, 502, { error: 'VNAI Pro rejected the request (HTTP ' + upstream.status + '). ' + advice });
   }
   const result = await upstream.json();
   const translation = (result.output || []).flatMap((item) => item.content || [])
@@ -82,6 +134,7 @@ const server = http.createServer(async (request, response) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   if (request.headers.host !== '127.0.0.1:' + port) return json(response, 403, { error: 'Invalid host.' });
   try {
+    if (request.url.startsWith('/api/cases')) return await caseRequest(request, response, new URL(request.url, origin));
     if (request.method === 'POST' && request.url === '/api/translate') return await translate(request, response);
     const asset = request.method === 'GET' && files.get(request.url);
     if (!asset) return json(response, 404, { error: 'Page not found.' });

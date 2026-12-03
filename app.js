@@ -115,6 +115,10 @@ let nextActivity = 0;
 let emailOpen = false;
 const defaultLetterhead = 'জলতীর্থ | JALATIRTHA';
 let banglaLabels = false;
+let translations = new Map();
+let savedCaseId = null;
+let draftGeneration = 0;
+let scheduleLocalSave = () => {};
 const banglaHeadings = [
   'ঘটনার পরিচিতি', 'উদ্দেশ্য ও পটভূমি', 'তথ্য', 'প্রমাণ', 'পর্যবেক্ষণ ও বিশ্লেষণ',
   'সুপারিশ ও সিদ্ধান্ত', 'কার্যক্রমের বিবরণ', 'উপসংহার', 'দায়িত্বের ঘোষণা', 'সভাপতির অনুমোদন',
@@ -253,7 +257,15 @@ function freshFields() {
   };
 }
 
-function populate(fields, activities, letterhead = defaultLetterhead) {
+function setBanglaPreview(enabled) {
+  banglaLabels = enabled;
+  get('bangla-labels').setAttribute('aria-pressed', String(enabled));
+  get('report').lang = enabled ? 'bn' : 'en';
+}
+
+function populate(fields, activities, letterhead = defaultLetterhead, savedTranslations = [], useBangla = false) {
+  translations = new Map(savedTranslations);
+  setBanglaPreview(useBangla);
   get('letterhead').value = letterhead;
   for (const [key, input] of controls) input.value = fields[key] ?? '';
   timeline.replaceChildren();
@@ -266,13 +278,19 @@ function snapshot() {
   const activities = [...timeline.children].map((entry) => Object.fromEntries(
     [...entry.querySelectorAll('input, textarea')].map((input) => [input.name, input.value])
   ));
-  return { version: 1, fields, activities, letterhead: get('letterhead').value };
+  const values = new Set([...Object.values(fields), ...activities.flatMap((entry) => Object.values(entry))]);
+  return { version: 1, fields, activities, letterhead: get('letterhead').value, banglaLabels,
+    translations: [...translations].filter(([source]) => values.has(source)) };
+}
+
+function reportValue(value) {
+  return banglaLabels ? translations.get(value) ?? value : value;
 }
 
 function reportData({ fields, activities }) {
   return sections.map(([title, definitions, note], index) => {
     const pairs = definitions?.map(([key, label, type]) => [
-      bilingual(label, localizedFields.get(key)), fields[key],
+      bilingual(label, localizedFields.get(key)), reportValue(fields[key]),
       (!type || type === 'long' || key === 'title' || key === 'category') ? controls.get(key) : null,
     ]) ?? [];
     if (index === 8) pairs.unshift([bilingual('Sadhak', 'সাধক'), fields.sadhak],
@@ -280,7 +298,7 @@ function reportData({ fields, activities }) {
     if (index === 9) pairs.push(...approvalFields.map((label, position) => [bilingual(label, banglaApproval[position]), '']));
     const entries = index === 6 ? activities.map((entry, entryIndex) => activityFields.map(
       ([key, label], position) => [bilingual(label, banglaActivity[position]),
-        key === 'when' ? entry[key].replace('T', ' ') : entry[key],
+        key === 'when' ? entry[key].replace('T', ' ') : reportValue(entry[key]),
         key === 'when' || key === 'responsible' ? null : timeline.children[entryIndex].querySelector('[name="' + key + '"]')]
     )) : [];
     const translatedNotes = {
@@ -316,7 +334,15 @@ function translationControl(input, description) {
       status.textContent = 'Open the editor through the local translation server.';
       return;
     }
-    const original = input.value;
+    const source = input.value;
+    const originals = translations;
+    const previous = originals.get(source);
+    const original = description.textContent;
+    if (!selection && previous && original === source) {
+      setBanglaPreview(true);
+      render();
+      return;
+    }
     const [start, end] = selection || [0, original.length];
     const passage = original.slice(start, end);
     if (!passage.trim()) return;
@@ -330,14 +356,15 @@ function translationControl(input, description) {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Translation failed.');
-      if (!input.isConnected || input.value !== original) {
+      if (!input.isConnected || input.value !== source || translations !== originals || originals.get(source) !== previous) {
         status.textContent = 'The draft changed. Translate the passage again.';
         return;
       }
       const leading = passage.match(/^\s*/)[0];
       const trailing = passage.match(/\s*$/)[0];
-      input.value = original.slice(0, start) + leading + result.translation + trailing + original.slice(end);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      translations.set(source, original.slice(0, start) + leading + result.translation + trailing + original.slice(end));
+      setBanglaPreview(true);
+      render();
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -370,7 +397,7 @@ function render() {
   const heading = element('header', undefined, 'report-letterhead');
   const name = element('p', data.letterhead.trim() || defaultLetterhead, 'report-brand');
   name.dir = 'auto';
-  const reportTitle = element('h2', title.trim() || bilingual('Untitled case report', 'নামহীন প্রতিবেদন'));
+  const reportTitle = element('h2', reportValue(title).trim() || bilingual('Untitled case report', 'নামহীন প্রতিবেদন'));
   reportTitle.dir = 'auto';
   heading.append(name, element('p', bilingual('Case Officer : Parashyrama', 'কেস কর্মকর্তা : Parashyrama')), reportTitle,
     element('p', bilingual('Case reference: ', 'ঘটনার রেফারেন্স: ') + (reference.trim() || '—')),
@@ -388,11 +415,12 @@ function render() {
   });
   get('report').replaceChildren(heading, ...content);
   if (emailOpen) renderEmail(data, blocks);
+  scheduleLocalSave();
 }
 
 function textReport({ fields, letterhead }, blocks) {
   const reference = fields.reference.trim().replace(/\s+/g, ' ');
-  const title = fields.title.trim().replace(/\s+/g, ' ');
+  const title = reportValue(fields.title).trim().replace(/\s+/g, ' ');
   const format = (pairs, approval) => pairs.map(([label, value]) => {
     if (!value.trim()) return label + ': ' + (approval ? '________________________' : '—');
     return label + ': ' + value.replace(/\n/g, '\n  ');
@@ -477,11 +505,21 @@ async function openGoogleDocs() {
   }
 }
 
+function setReportView(view) {
+  get('workspace').dataset.view = view;
+  for (const control of document.querySelectorAll('[data-report-view]')) {
+    control.setAttribute('aria-pressed', String(control.dataset.reportView === view));
+  }
+}
+
 function validate() {
+  let invalid = false;
   for (const [key, label, , required] of reportFields) {
     const input = controls.get(key);
     input.setCustomValidity(required && !input.value.trim() ? 'Enter ' + label.toLowerCase() + '.' : '');
+    invalid ||= !input.validity.valid;
   }
+  if (invalid && get('workspace').dataset.view === 'preview') setReportView('split');
   if (editor.reportValidity()) return true;
   get('message').textContent = 'Complete the required fields before exporting your report.';
   return false;
@@ -523,8 +561,12 @@ function validatedDraft(data) {
   }
   const letterhead = Object.hasOwn(data, 'letterhead') ? data.letterhead : defaultLetterhead;
   if (typeof letterhead !== 'string' || /[\r\n]/.test(letterhead)) throw new Error();
+  const savedTranslations = data.translations ?? [];
+  if (!Array.isArray(savedTranslations) || !savedTranslations.every((pair) =>
+    Array.isArray(pair) && pair.length === 2 && pair.every((value) => typeof value === 'string'))) throw new Error();
   return { fields: read(data.fields, reportFields),
-    activities: data.activities.map((entry) => read(entry, activityFields)), letterhead };
+    activities: data.activities.map((entry) => read(entry, activityFields)), letterhead,
+    translations: savedTranslations, banglaLabels: data.banglaLabels === true };
 }
 
 async function copy(id, label) {
@@ -540,6 +582,28 @@ async function copy(id, label) {
   }
 }
 
+async function openEmailDraft() {
+  if (!validate()) return;
+  const subject = 'mailto:?subject=' + encodeURIComponent(get('subject').value);
+  const body = get('body');
+  const draft = subject + '&body=' + encodeURIComponent(body.value.replace(/\r?\n/g, '\r\n'));
+  // Keep the link short enough for desktop mail handlers to open reliably.
+  if (draft.length <= 1900) {
+    get('copy-message').textContent = 'Add the recipient and review the draft before sending.';
+    window.location.href = draft;
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(body.value);
+    get('copy-message').textContent = 'Full report copied. Paste it into the draft, add the recipient, and review it before sending.';
+    window.location.href = subject;
+  } catch {
+    body.focus();
+    body.select();
+    get('copy-message').textContent = 'Copy the selected report, then create a draft in your email app and paste it.';
+  }
+}
+
 function hideEmail() {
   emailOpen = false;
   get('email-panel').hidden = true;
@@ -548,28 +612,212 @@ function hideEmail() {
   get('copy-message').textContent = '';
 }
 
+async function localCaseRequest(url, options) {
+  const response = await fetch(url, options);
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('Restart the local server to enable case storage.');
+  }
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+function usesLocalCaseStorage() {
+  return location.protocol === 'http:' && location.hostname === '127.0.0.1';
+}
+
+function enableLocalCases() {
+  const save = get('save-local');
+  if (!usesLocalCaseStorage()) {
+    save.addEventListener('click', () => {
+      get('message').textContent = 'Open JALATIRTHA through server.bat to save cases locally. Use Export draft to save a JSON file from this page.';
+    });
+    return;
+  }
+  const search = get('case-search');
+  const results = get('case-results');
+  const status = get('case-storage-status');
+  let searchTimer;
+  let searchVersion = 0;
+  let busy = false;
+  let saveTimer;
+  let savedSnapshot = JSON.stringify(snapshot());
+  get('local-cases').hidden = false;
+
+  scheduleLocalSave = () => {
+    clearTimeout(saveTimer);
+    const draft = snapshot();
+    if (JSON.stringify(draft) === savedSnapshot) return;
+    if (!draft.fields.reference.trim() || !draft.fields.title.trim()) {
+      if (!busy && savedCaseId !== null) status.textContent = 'Autosave paused. Enter a case reference and title to save your changes.';
+      return;
+    }
+    if (!busy) status.textContent = 'Unsaved changes. Autosave is queued.';
+    saveTimer = setTimeout(() => saveCase(false), 800);
+  };
+
+  async function refresh(version, openExact = false) {
+    const query = search.value.trim();
+    try {
+      const { cases } = await localCaseRequest('/api/cases?q=' + encodeURIComponent(query));
+      if (version !== searchVersion) return;
+      results.replaceChildren();
+      let openMatch;
+      for (const { id, reference, title } of cases) {
+        const row = element('li');
+        const openSavedCase = async () => {
+          if (busy) {
+            status.textContent = 'Wait for the current save or load to finish, then open the case again.';
+            return;
+          }
+          const current = snapshot();
+          const hasEdits = current.activities.length > 0 || current.letterhead !== defaultLetterhead ||
+            Object.entries(current.fields).some(([key, value]) => value !== (freshDraft[key] ?? ''));
+          if (hasEdits && JSON.stringify(current) !== savedSnapshot &&
+              !window.confirm('Open this saved case and replace the current unsaved draft?')) return;
+          const generation = draftGeneration;
+          busy = true;
+          try {
+            const { draft } = await localCaseRequest('/api/cases/' + id);
+            const data = validatedDraft(draft);
+            if (generation !== draftGeneration || JSON.stringify(snapshot()) !== JSON.stringify(current)) {
+              throw new Error('The draft changed while loading. Open the saved case again.');
+            }
+            hideEmail();
+            populate(data.fields, data.activities, data.letterhead, data.translations, data.banglaLabels);
+            savedCaseId = id;
+            savedSnapshot = JSON.stringify(snapshot());
+            draftGeneration++;
+            clearTimeout(saveTimer);
+            status.textContent = 'Opened local case ' + reference + '.';
+          } catch (error) {
+            status.textContent = error.message;
+          } finally {
+            busy = false;
+            if (generation !== draftGeneration || JSON.stringify(snapshot()) !== JSON.stringify(current)) scheduleLocalSave();
+          }
+        };
+        row.append(button(reference + ' · ' + title, openSavedCase));
+        if (openExact && reference.toLowerCase() === query.toLowerCase()) openMatch = openSavedCase;
+        results.append(row);
+      }
+      if (openMatch) await openMatch();
+      else if (!cases.length && query) status.textContent = 'No saved cases match that search.';
+      else if (openExact) status.textContent = 'No exact reference found. Choose a matching case below.';
+    } catch (error) {
+      if (version === searchVersion) status.textContent = error.message;
+    }
+  }
+
+  search.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    status.textContent = '';
+    results.replaceChildren();
+    const version = ++searchVersion;
+    searchTimer = setTimeout(() => refresh(version), 180);
+  });
+  function openByReference() {
+    if (!search.value.trim()) {
+      status.textContent = 'Enter a saved case reference.';
+      search.focus();
+      return;
+    }
+    clearTimeout(searchTimer);
+    refresh(++searchVersion, true);
+  }
+  get('open-case').addEventListener('click', openByReference);
+  search.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      openByReference();
+    }
+  });
+  async function saveCase(manual) {
+    if (busy) return;
+    clearTimeout(saveTimer);
+    const draft = snapshot();
+    const serialized = JSON.stringify(draft);
+    if (serialized === savedSnapshot && savedCaseId !== null) {
+      if (manual) get('message').textContent = 'Case ' + draft.fields.reference.trim() + ' is already saved on this computer.';
+      return;
+    }
+    if (!draft.fields.reference.trim() || !draft.fields.title.trim()) {
+      if (manual) get('message').textContent = 'Enter a case reference and title before saving.';
+      return;
+    }
+    busy = true;
+    save.disabled = true;
+    const draftId = savedCaseId;
+    const generation = draftGeneration;
+    status.textContent = manual ? 'Saving case…' : 'Autosaving case…';
+    if (manual) get('message').textContent = status.textContent;
+    try {
+      const { id } = await localCaseRequest('/api/cases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: draftId, draft }),
+      });
+      const unchanged = JSON.stringify(snapshot()) === serialized;
+      if (generation === draftGeneration) {
+        savedCaseId = id;
+        savedSnapshot = serialized;
+        status.textContent = 'Saved case ' + draft.fields.reference.trim() + ' on this computer.' +
+          (unchanged ? '' : ' More changes are queued.');
+        if (manual) get('message').textContent = status.textContent;
+      }
+      refresh(++searchVersion);
+    } catch (error) {
+      status.textContent = error.message;
+      if (manual) get('message').textContent = error.message;
+    } finally {
+      busy = false;
+      save.disabled = false;
+      if (generation !== draftGeneration || JSON.stringify(snapshot()) !== serialized) scheduleLocalSave();
+    }
+  }
+  save.addEventListener('click', () => saveCase(true));
+  window.addEventListener('beforeunload', (event) => {
+    const draft = snapshot();
+    if (JSON.stringify(draft) !== savedSnapshot &&
+        (draft.activities.length || Object.entries(draft.fields).some(([key, value]) => value !== (freshDraft[key] ?? '')) ||
+         draft.letterhead !== defaultLetterhead)) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+  refresh(++searchVersion);
+}
+
 buildEditor();
+for (const control of document.querySelectorAll('[data-report-view]')) {
+  control.addEventListener('click', () => setReportView(control.dataset.reportView));
+}
 get('letterhead').addEventListener('input', render);
 get('bangla-labels').addEventListener('click', () => {
-  banglaLabels = !banglaLabels;
-  get('bangla-labels').setAttribute('aria-pressed', String(banglaLabels));
-  get('report').lang = banglaLabels ? 'bn' : 'en';
+  setBanglaPreview(!banglaLabels);
   render();
 });
 let freshDraft = freshFields();
 populate(freshDraft, []);
+enableLocalCases();
 editor.addEventListener('submit', (event) => event.preventDefault());
 editor.addEventListener('input', (event) => {
   event.target.setCustomValidity('');
   get('message').textContent = '';
   render();
 });
-get('reset').addEventListener('click', () => {
-  if (!window.confirm('Reset this case and discard the current draft?')) return;
+get('new-case').addEventListener('click', () => {
+  const draft = snapshot();
+  const hasWork = draft.activities.length > 0 || draft.letterhead !== defaultLetterhead ||
+    Object.entries(draft.fields).some(([key, value]) => value !== (freshDraft[key] ?? ''));
+  if (hasWork && !window.confirm('Start a new case? Unsaved changes in the current report will be discarded.')) return;
   hideEmail();
   freshDraft = freshFields();
+  savedCaseId = null;
+  draftGeneration++;
   populate(freshDraft, []);
-  get('message').textContent = 'Case reset. A new reference was generated.';
+  get('message').textContent = 'New case ' + freshDraft.reference + ' is ready. Enter a title to start.';
+  controls.get('title').focus();
 });
 get('example').addEventListener('click', () => {
   const { fields, activities, letterhead } = snapshot();
@@ -577,7 +825,7 @@ get('example').addEventListener('click', () => {
     Object.entries(fields).some(([key, value]) => value !== (freshDraft[key] ?? ''));
   if (hasEdits && !window.confirm('Replace the current draft with the Bhawal case example?')) return;
   hideEmail();
-  populate({ ...examples, reference: fields.reference }, [activityExample], letterhead);
+  populate({ ...examples, reference: fields.reference }, [activityExample], letterhead, [...translations], banglaLabels);
   get('message').textContent = 'Bhawal case example loaded. Review sample dates and details before sharing.';
 });
 get('save').addEventListener('click', () => {
@@ -589,15 +837,33 @@ get('file').addEventListener('change', async (event) => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file) return;
+  let draft;
   try {
-    const { fields, activities, letterhead } = validatedDraft(JSON.parse((await file.text()).replace(/^\uFEFF/, '')));
-    if (!window.confirm('Replace this case with the selected draft?')) return;
-    hideEmail();
-    populate(fields, activities, letterhead);
-    get('message').textContent = 'Draft imported.';
+    draft = validatedDraft(JSON.parse((await file.text()).replace(/^\uFEFF/, '')));
   } catch {
     get('message').textContent = 'Unable to import this file. Choose a valid Jalatirtha JSON draft.';
+    return;
   }
+  let matchingCase;
+  const reference = draft.fields.reference.trim();
+  if (usesLocalCaseStorage() && reference) {
+    try {
+      const { cases } = await localCaseRequest('/api/cases?q=' + encodeURIComponent(reference));
+      matchingCase = cases.find((entry) => entry.reference.toLowerCase() === reference.toLowerCase());
+    } catch (error) {
+      get('message').textContent = 'Unable to check this draft against saved cases. ' + error.message;
+      return;
+    }
+  }
+  const confirmation = matchingCase
+    ? 'Import this file and update saved case ' + matchingCase.reference + '? The imported report will replace its saved contents.'
+    : 'Replace the current report in the editor with the selected draft?';
+  if (!window.confirm(confirmation)) return;
+  hideEmail();
+  savedCaseId = matchingCase?.id ?? null;
+  draftGeneration++;
+  populate(draft.fields, draft.activities, draft.letterhead, draft.translations, draft.banglaLabels);
+  get('message').textContent = 'Draft imported.';
 });
 get('print').addEventListener('click', () => {
   if (validate()) window.print();
@@ -616,6 +882,7 @@ get('email').addEventListener('click', () => {
   get('subject').focus();
 });
 get('copy-subject').addEventListener('click', () => copy('subject', 'Subject'));
+get('open-email-draft').addEventListener('click', openEmailDraft);
 get('copy-body').addEventListener('click', () => copy('body', 'Report'));
 get('download').addEventListener('click', () => {
   if (!validate()) return;
